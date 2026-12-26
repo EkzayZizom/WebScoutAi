@@ -5,11 +5,30 @@ import requests
 from bs4 import BeautifulSoup
 from ddgs import DDGS
 
-CATEGORIES = ["Uzay ve Astronomi", "Fizik", "Kimya", "Biyoloji ve Evrim", "Doğa ve Çevre",
-    "Matematik", "Teknoloji ve Yapay Zekâ", "Bilgisayar ve Yazılım", "Mühendislik",
-    "Tarih ve Arkeoloji", "Felsefe ve Mantık", "Psikoloji", "Ekonomi ve Toplum",
-    "Coğrafya ve Jeoloji", "Kültür ve Sanat", "Eğitim ve Öğrenme", "Akademik Arşivler",
-    "Dijital Araçlar"]
+# kategori: alt konular (aramayı keskinleştirir; istediğin gibi düzenle)
+CATEGORIES = {
+    "Oyun": "bağımsız oyunlar, tarayıcı oyunları, ücretsiz oyunlar, oyun geliştirme, bulmaca, retro",
+    "Eğlence": "interaktif siteler, ilginç web deneyleri, mizah, quiz, rastgele keşif",
+    "Film ve Dizi": "kısa film, film arşivi, sinema analizi, öneri araçları",
+    "Müzik": "müzik yapma araçları, bağımsız müzik, radyo, müzik teorisi",
+    "Kitap ve Edebiyat": "ücretsiz yasal kitaplar, edebiyat dergileri, hikaye yazma",
+    "Çizim ve Tasarım": "dijital çizim, ücretsiz tasarım kaynakları, animasyon, pixel art",
+    "Kendin Yap ve Hobi": "maker projeleri, el işi, model yapımı, Arduino",
+    "Yemek": "tarif siteleri, mutfak teknikleri, yemek bilimi",
+    "Spor ve Sağlık": "egzersiz rehberleri, doğa sporları, kanıta dayalı sağlık bilgisi",
+    "Seyahat": "gezi rotaları, sanal müze, harita projeleri",
+    "Dil Öğrenme": "dil pratiği, sözlük, telaffuz, dil değişimi",
+    "Uzay ve Astronomi": "amatör astronomi, gökyüzü haritası, uzay görevleri",
+    "Fizik": "simülasyonlar, kuantum, deneyler", "Kimya": "etkileşimli periyodik tablo, deneyler",
+    "Biyoloji ve Evrim": "genetik, ekoloji, tür tanıma", "Doğa ve Çevre": "iklim, yaban hayatı",
+    "Matematik": "geometri, bulmaca, görselleştirme", "Teknoloji ve Yapay Zekâ": "ücretsiz AI araçları, robotik",
+    "Bilgisayar ve Yazılım": "açık kaynak, programlama pratiği, siber güvenlik eğitimi",
+    "Mühendislik": "elektronik, 3D baskı, mekanik", "Tarih ve Arkeoloji": "dijital arşiv, antik tarih, haritalar",
+    "Felsefe ve Mantık": "düşünce deneyleri, mantık bulmacaları", "Psikoloji": "bilişsel bilim, deneyler",
+    "Ekonomi ve Toplum": "veri görselleştirme, finans okuryazarlığı", "Coğrafya ve Jeoloji": "haritalar, jeoloji",
+    "Kültür ve Sanat": "sanal sergi, mimari", "Eğitim ve Öğrenme": "ücretsiz ders, çalışma teknikleri",
+    "Akademik Arşivler": "açık erişim dergi, tez arşivi", "Dijital Araçlar": "üyeliksiz pratik online araçlar",
+}
 REGIONS = {"tr": "tr-tr", "en": "us-en", "de": "de-de", "fr": "fr-fr", "es": "es-es", "ja": "jp-jp"}
 FAMOUS = ("wikipedia.org google.com amazon.com facebook.com instagram.com tiktok.com x.com twitter.com "
     "pinterest.com linkedin.com britannica.com nasa.gov khanacademy.org coursera.org udemy.com "
@@ -44,12 +63,15 @@ def init():
          favorite INTEGER DEFAULT 0, state TEXT DEFAULT 'aktif')""")
     q("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)")
 
-def get_categories():
-    row = q("SELECT value FROM settings WHERE key='categories'")
-    return json.loads(row[0][0]) if row else ["Uzay ve Astronomi", "Matematik"]
+def get_setting(key, default):
+    row = q("SELECT value FROM settings WHERE key=?", (key,))
+    return json.loads(row[0][0]) if row else default
 
-def set_categories(cats):
-    q("INSERT OR REPLACE INTO settings VALUES ('categories', ?)", (json.dumps(cats),))
+def set_setting(key, value):
+    q("INSERT OR REPLACE INTO settings VALUES (?, ?)", (key, json.dumps(value)))
+
+class QuotaError(Exception):
+    pass
 
 def ask_ai(system, prompt):
     """OpenAI uyumlu her sağlayıcıyla çalışır; varsayılan Groq ücretsiz planı."""
@@ -64,6 +86,8 @@ def ask_ai(system, prompt):
         if r.status_code not in (429, 503):
             break
         time.sleep(30 * (attempt + 1))
+    if r.status_code == 429:
+        raise QuotaError()
     r.raise_for_status()
     time.sleep(25)  # dakikalık token limitine takılmamak için
     return json.loads(r.json()["choices"][0]["message"]["content"])
@@ -102,20 +126,27 @@ Yalnızca verilen kanıta dayan. Reklam/satış ağırlıklı, SEO çöplüğü,
 şüphesi taşıyan veya herkesin bildiği siteleri reddet. Türkçe yaz. Yalnızca JSON döndür:
 {"accept": true, "title": "", "summary": "2-3 cümle", "features": ["özellik"], "warnings": [],
 "language": "", "relevance": 0, "usefulness": 0, "trust": 0, "originality": 0, "freshness": 0}
-Puanlar 0-100. Güncellik için tarih kanıtı yoksa 40 ver."""
+Puanlar 0-100. language alanına sayfanın dilini Türkçe adıyla yaz (ör. Türkçe, İngilizce). Güncellik için tarih kanıtı yoksa 40 ver."""
 WEIGHTS = {"relevance": .35, "usefulness": .25, "trust": .2, "originality": .1, "freshness": .1}
 
-def make_queries(category):
+def make_queries(category, only_tr, interests):
+    langs = ["tr"] if only_tr else list(REGIONS)
     data = ask_ai("Arama sorgusu üretirsin. Yalnızca JSON döndür.",
-        f"""Konu: {category}. Az bilinen, bağımsız ve gerçekten yararlı kaynaklar bulacak 8 sorgu yaz.
-Her sorgu hedef dilde olsun; diller: {list(REGIONS)}. En az 2 sorgu 'site:youtube.com', 2 sorgu forum
-(veya 'site:reddit.com') hedeflesin. Biçim: {{"queries": [{{"q": "...", "lang": "tr"}}]}}""")
+        f"""Konu: {category}. Alt konular: {CATEGORIES[category]}. Kullanıcının özel ilgisi: {interests or 'yok'}.
+Az bilinen, bağımsız, gerçekten yararlı kaynaklar için 10 dar ve birbirinden farklı sorgu yaz.
+Her sorgu kendi dilinde olsun; izinli diller: {langs}. En az 2 sorgu 'site:youtube.com',
+2 sorgu forum veya 'site:reddit.com' hedeflesin. Biçim: {{"queries": [{{"q": "...", "lang": "tr"}}]}}""")
     queries = data["queries"]
     random.shuffle(queries)
     return queries
 
-def scan(categories, max_ai=30, log=print):
+def scan(categories, max_ai=50, log=print):
     init()
+    only_tr = get_setting("only_tr", False)
+    interests = get_setting("interests", "")
+    categories = [c for c in categories if c in CATEGORIES]
+    # Her taramada en çok 5 kategori: her birine yeterli pay düşsün.
+    categories = random.sample(categories, min(5, len(categories)))
     seen = {r[0] for r in q("SELECT url FROM items")}  # silinen ve reddedilenler de dahil
     added = used = 0
     for i, cat in enumerate(categories):
@@ -123,7 +154,9 @@ def scan(categories, max_ai=30, log=print):
         if not budget:
             continue
         try:
-            queries = make_queries(cat)
+            queries = make_queries(cat, only_tr, interests)
+        except QuotaError:
+            log("AI limiti doldu, tarama durdu."); break
         except Exception as e:
             log(f"{cat}: sorgu üretilemedi ({type(e).__name__}: {e})")
             continue
@@ -131,7 +164,7 @@ def scan(categories, max_ai=30, log=print):
             if budget <= 0:
                 break
             try:
-                results = list(DDGS().text(item["q"], region=REGIONS.get(item.get("lang"), "wt-wt"), max_results=10))
+                results = list(DDGS().text(item["q"], region="tr-tr" if only_tr else REGIONS.get(item.get("lang"), "wt-wt"), max_results=10))
             except Exception as e:
                 log(f"Arama başarısız: {e}")
                 continue
@@ -156,13 +189,16 @@ def scan(categories, max_ai=30, log=print):
                     a = ask_ai(JUDGE, f"Kategori: {cat}\nTür: {kind}\nAdres: {url}\n"
                                f"Başlık: {res.get('title', '')}\nÖzet: {snippet}\nMetin: {text}")
                     score = round(sum(w * max(0, min(100, int(a[k]))) for k, w in WEIGHTS.items()))
-                    ok = a["accept"] is True and score >= 60 and int(a["relevance"]) >= 65 and int(a["trust"]) >= 55
+                    ok = (not only_tr or a.get("language") == "Türkçe") and a["accept"] is True and score >= 60 and int(a["relevance"]) >= 65 and int(a["trust"]) >= 55
                     q("INSERT OR IGNORE INTO items (url,title,category,kind,language,score,analysis,found_at,state) "
                       "VALUES (?,?,?,?,?,?,?,?,?)",
                       (url, a.get("title") or res.get("title", url), cat, kind, a.get("language", ""), score,
                        json.dumps(a, ensure_ascii=False), datetime.now().strftime("%Y-%m-%d %H:%M"),
                        "aktif" if ok else "reddedildi"))
                     added += ok
+                except QuotaError:
+                    log(f"AI limiti doldu, tarama durdu. {added} kaynak eklendi.")
+                    return added
                 except Exception as e:
                     log(f"Analiz başarısız {url}: {type(e).__name__}")
     log(f"Bitti: {used} aday incelendi, {added} kaynak eklendi.")
