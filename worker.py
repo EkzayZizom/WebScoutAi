@@ -1,3 +1,3 @@
-from core import init, get_categories, scan
+from core import init, get_setting, scan
 init()
-scan(get_categories())
+scan(get_setting("categories", ["Oyun", "Eğlence"]))
